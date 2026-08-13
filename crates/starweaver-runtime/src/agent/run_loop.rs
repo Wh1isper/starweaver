@@ -133,8 +133,9 @@ use crate::{
             agent_error_kind, agent_error_public_message, preserve_pending_tool_returns_for_resume,
         },
         runtime_helpers::{
-            GEOMETRY_BOUND_MEDIA_KEY, TOOL_RETURN_CONTENT_PARTS_KEY, TOOL_RETURN_MEDIA_PROMPT_KEY,
-            request_instruction_insert_index, tool_return_media_prompt,
+            GEOMETRY_BOUND_MEDIA_KEY, RequestPromptKind, TOOL_RETURN_CONTENT_PARTS_KEY,
+            TOOL_RETURN_MEDIA_PROMPT_KEY, request_instruction_insert_index,
+            tool_return_media_prompt,
         },
     },
     capability::{CapabilityError, RetryEventKind},
@@ -213,7 +214,7 @@ impl Drop for ActiveSpan {
 struct PrepareRequestInput<'a> {
     prompt: &'a str,
     initial_content: &'a [ContentPart],
-    is_initial_request: bool,
+    prompt_kind: RequestPromptKind,
     run_id: &'a RunId,
     conversation_id: &'a ConversationId,
 }
@@ -264,6 +265,9 @@ enum PrepareToolsTransition {
     PrepareRequestForOutputRetry {
         prompt: String,
         retries: usize,
+    },
+    PrepareRequestForContinuation {
+        prompt: String,
     },
     PrepareRequestForSteering {
         prompt: String,
@@ -317,6 +321,22 @@ struct PreparedToolExecution {
 }
 
 impl Agent {
+    const fn consume_model_correction_retry(
+        &self,
+        retries_used: &mut usize,
+    ) -> Result<(), AgentError> {
+        if let Some(max_retries) = self.policy.model_correction_retries
+            && *retries_used >= max_retries
+        {
+            return Err(AgentError::ModelCorrectionRetryLimitExceeded {
+                retries: *retries_used,
+                max_retries,
+            });
+        }
+        *retries_used = retries_used.saturating_add(1);
+        Ok(())
+    }
+
     async fn prepare_request_phase(
         &self,
         state: &mut AgentRunState,
@@ -328,7 +348,7 @@ impl Agent {
             state,
             input.prompt,
             input.initial_content,
-            input.is_initial_request,
+            input.prompt_kind,
             input.run_id,
             input.conversation_id,
         );
@@ -488,6 +508,9 @@ impl Agent {
                     prompt,
                     retries: output_retries_used.saturating_add(1),
                 });
+            }
+            Err(CapabilityError::ModelContinuation(prompt)) => {
+                return Ok(PrepareToolsTransition::PrepareRequestForContinuation { prompt });
             }
             Err(error) => return Err(Self::capability_error(error)),
         }
@@ -1000,6 +1023,17 @@ impl Agent {
             }};
         }
 
+        macro_rules! consume_model_correction_retry {
+            ($counter:expr, $step_span:ident, $state:ident, $run_id:expr, $event_cursor:ident) => {{
+                if let Err(error) = self.consume_model_correction_retry($counter) {
+                    $step_span.close(SpanStatus::Error {
+                        error_type: error.public_code().to_string(),
+                    });
+                    fail_run!(&mut $state, $run_id, $event_cursor, error);
+                }
+            }};
+        }
+
         macro_rules! complete_run {
             ($state:ident, $output:expr, $run_id:expr, $event_cursor:ident, $step_span:ident, $run_span:ident, $history_len:expr) => {{
                 let output = $output;
@@ -1047,7 +1081,7 @@ impl Agent {
         }
 
         macro_rules! apply_tool_return {
-            ($state:ident, $context:ident, $tool_retries:ident, $run_tools:expr, $step_span:ident, $run_span:ident, $run_id:expr, $context_event_cursor:ident, $call:expr, $tool_return:expr, $tool_span:expr, $dependency_assembly:expr, $tool_duration:expr) => {{
+            ($state:ident, $context:ident, $tool_retries:ident, $model_correction_retries:ident, $run_tools:expr, $step_span:ident, $run_span:ident, $run_id:expr, $context_event_cursor:ident, $call:expr, $tool_return:expr, $tool_span:expr, $dependency_assembly:expr, $tool_duration:expr) => {{
                 let call = $call;
                 let mut tool_return = $tool_return;
                 let mut tool_span = $tool_span;
@@ -1128,6 +1162,13 @@ impl Agent {
                             }
                         );
                     }
+                    consume_model_correction_retry!(
+                        &mut $model_correction_retries,
+                        $step_span,
+                        $state,
+                        $run_id,
+                        $context_event_cursor
+                    );
                     let next_retry = tool_retry.saturating_add(1);
                     $tool_retries.insert(call.name.clone(), next_retry);
                     self.call_retry(
@@ -1149,6 +1190,7 @@ impl Agent {
                 );
                 record_tool_control_flow(&mut $state, &tool_return);
                 if is_successful_tool_return(&tool_return) {
+                    $tool_retries.remove(&call.name);
                     $state.usage.tool_calls = $state.usage.tool_calls.saturating_add(1);
                     $context.usage.tool_calls = $context.usage.tool_calls.saturating_add(1);
                 }
@@ -1251,8 +1293,9 @@ impl Agent {
         checkpoint!(AgentExecutionNode::RunStart, &state, context_event_cursor);
 
         let mut next_prompt = initial_prompt;
-        let mut is_initial_request = true;
+        let mut next_prompt_kind = RequestPromptKind::Initial;
         let mut output_retries_used = 0;
+        let mut model_correction_retries_used = 0usize;
         let mut model_error_retries_used = 0usize;
         let mut tool_retries = BTreeMap::<String, usize>::new();
             'agent_loop: loop {
@@ -1318,13 +1361,12 @@ impl Agent {
                     PrepareRequestInput {
                         prompt: &next_prompt,
                         initial_content: &initial_content,
-                        is_initial_request,
+                        prompt_kind: next_prompt_kind,
                         run_id: &run_id,
                         conversation_id: &conversation_id,
                     },
                 )
                 .await?;
-            is_initial_request = false;
             let response_was_skipped = matches!(
                 &transition,
                 PrepareRequestTransition::ClassifyResponse { .. }
@@ -1503,6 +1545,7 @@ impl Agent {
                                 ));
                                 stream_context_events!(&state, context_event_cursor);
                                 next_prompt = DEFAULT_MODEL_ERROR_RESUME_PROMPT.to_string();
+                                next_prompt_kind = RequestPromptKind::Correction;
                                 step_span.close(SpanStatus::Ok);
                                 continue 'agent_loop;
                             }
@@ -1751,6 +1794,13 @@ impl Agent {
                         final_output_after_tools,
                     } => (tool_calls, final_output_after_tools),
                     PrepareToolsTransition::PrepareRequestForOutputRetry { prompt, retries } => {
+                        consume_model_correction_retry!(
+                            &mut model_correction_retries_used,
+                            step_span,
+                            state,
+                            &run_id,
+                            context_event_cursor
+                        );
                         output_retries_used = retries;
                         self.call_retry(
                             &mut state,
@@ -1768,6 +1818,13 @@ impl Agent {
                             }
                         );
                         next_prompt = prompt;
+                        next_prompt_kind = RequestPromptKind::Correction;
+                        step_span.close(SpanStatus::Ok);
+                        continue;
+                    }
+                    PrepareToolsTransition::PrepareRequestForContinuation { prompt } => {
+                        next_prompt = prompt;
+                        next_prompt_kind = RequestPromptKind::Continuation;
                         step_span.close(SpanStatus::Ok);
                         continue;
                     }
@@ -1780,6 +1837,7 @@ impl Agent {
                             }
                         );
                         next_prompt = prompt;
+                        next_prompt_kind = RequestPromptKind::Continuation;
                         step_span.close(SpanStatus::Ok);
                         continue;
                     }
@@ -2237,6 +2295,7 @@ impl Agent {
                             state,
                             context,
                             tool_retries,
+                            model_correction_retries_used,
                             &run_tools,
                             step_span,
                             run_span,
@@ -2381,6 +2440,7 @@ impl Agent {
                             state,
                             context,
                             tool_retries,
+                            model_correction_retries_used,
                             &run_tools,
                             step_span,
                             run_span,
@@ -2454,6 +2514,11 @@ impl Agent {
                             );
                         }
                         next_prompt = prompt;
+                        next_prompt_kind = if next_prompt.is_empty() {
+                            RequestPromptKind::Correction
+                        } else {
+                            RequestPromptKind::Continuation
+                        };
                         step_span.close(SpanStatus::Ok);
                         continue;
                     }
@@ -2498,6 +2563,7 @@ impl Agent {
                         }
                     );
                     next_prompt = message;
+                    next_prompt_kind = RequestPromptKind::Continuation;
                     step_span.close(SpanStatus::Ok);
                 }
                 Ok(()) => {
@@ -2513,6 +2579,11 @@ impl Agent {
                         run_span,
                         history_len
                     );
+                }
+                Err(CapabilityError::ModelContinuation(message)) => {
+                    next_prompt = message;
+                    next_prompt_kind = RequestPromptKind::Continuation;
+                    step_span.close(SpanStatus::Ok);
                 }
                 Err(CapabilityError::ModelRetry(message)) => {
                     if output_retries_used >= self.policy.output_retries {
@@ -2531,6 +2602,13 @@ impl Agent {
                             }
                         );
                     }
+                    consume_model_correction_retry!(
+                        &mut model_correction_retries_used,
+                        step_span,
+                        state,
+                        &run_id,
+                        context_event_cursor
+                    );
                     output_retries_used += 1;
                     self.call_retry(
                         &mut state,
@@ -2548,6 +2626,7 @@ impl Agent {
                         }
                     );
                     next_prompt = message;
+                    next_prompt_kind = RequestPromptKind::Correction;
                     step_span.close(SpanStatus::Ok);
                 }
                 Err(error) => {

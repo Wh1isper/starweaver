@@ -240,7 +240,7 @@ pub struct RunCommand {
 pub struct GoalCommandOptions {
     /// Goal objective.
     pub objective: String,
-    /// Maximum runtime goal retry iterations.
+    /// Maximum runtime goal continuation iterations.
     pub max_iterations: usize,
 }
 

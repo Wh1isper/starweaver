@@ -92,7 +92,7 @@ pub struct CliConfig {
     pub default_output: OutputMode,
     /// Default headless human-in-the-loop policy.
     pub default_hitl: HitlPolicy,
-    /// Default maximum runtime goal retry iterations.
+    /// Default maximum runtime goal continuation iterations.
     pub max_goal_iterations: usize,
     /// Default TUI transcript rendering mode.
     pub tui_render_mode: TuiRenderMode,

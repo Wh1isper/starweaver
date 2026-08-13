@@ -95,10 +95,10 @@ pub use mcp_rmcp::RmcpLiveMcpClient;
 pub use presets::{
     AgentSpec, AgentSpecError, AgentSpecHostPolicies, AgentSpecRegistry,
     AgentSpecToolsetWrapperFactory, ApprovalPolicyPreset, DurabilityPolicyPreset,
-    EnvironmentPolicyPreset, HostAdapterSpec, HostPolicySpec, McpServerSpec, ModelPreset,
-    ObservabilityPolicyPreset, OutputSpec, RetryPolicyPreset, SdkPreset, SkillBundleSpec,
-    StreamingPolicyPreset, TemplateStringSpec, ToolsetWrapperSpec, WorkspacePolicySpec,
-    text_output_preset,
+    EnvironmentPolicyPreset, HostAdapterSpec, HostPolicySpec, McpServerSpec,
+    ModelCorrectionRetryPreset, ModelPreset, ObservabilityPolicyPreset, OutputSpec,
+    RetryPolicyPreset, SdkPreset, SkillBundleSpec, StreamingPolicyPreset, TemplateStringSpec,
+    ToolsetWrapperSpec, WorkspacePolicySpec, text_output_preset,
 };
 pub use runtime::{AgentDurabilityError, AgentRuntime, AgentRuntimeBuilder, agent_runtime};
 pub use session::{
@@ -624,6 +624,16 @@ impl AgentBuilder {
     #[must_use]
     pub const fn tool_retries(mut self, max_retries: usize) -> Self {
         self.tools.set_max_retries(max_retries);
+        self
+    }
+
+    /// Set the run-wide model correction retry limit.
+    ///
+    /// Pass `None` to disable only this aggregate limit while retaining tool- and
+    /// output-specific retry budgets.
+    #[must_use]
+    pub const fn model_correction_retries(mut self, max_retries: Option<usize>) -> Self {
+        self.policy.model_correction_retries = max_retries;
         self
     }
 

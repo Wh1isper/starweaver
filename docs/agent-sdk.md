@@ -60,6 +60,7 @@ let agent = AgentBuilder::new(Arc::new(TestModel::with_text("ok")))
         max_steps: 8,
         ..AgentRuntimePolicy::default()
     })
+    .model_correction_retries(Some(3))
     .build();
 
 let result = agent.run("hello").await?;
@@ -67,6 +68,8 @@ assert_eq!(result.output, "ok");
 # Ok(())
 # }
 ```
+
+`model_correction_retries` is a run-wide aggregate ceiling shared by model-correctable tool and output failures. It defaults to 3, is independent of category budgets, and can be disabled with `None`. Transport recovery, internal tool execution retry, steering, and goal continuation are separate failure domains and do not consume it.
 
 ## Runtime capabilities
 

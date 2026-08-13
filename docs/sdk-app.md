@@ -434,7 +434,8 @@ assert_eq!(result.result.output, "streamed");
 use std::sync::Arc;
 
 use starweaver_agent::{
-    AgentSpec, AgentSpecRegistry, HostAdapterSpec, McpServerSpec, RetryPolicyPreset, TestModel,
+    AgentSpec, AgentSpecRegistry, HostAdapterSpec, McpServerSpec,
+    ModelCorrectionRetryPreset, RetryPolicyPreset, TestModel,
 };
 
 # async fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -462,6 +463,7 @@ let registry = AgentSpecRegistry::new()
         RetryPolicyPreset {
             max_steps: Some(4),
             output_retries: Some(1),
+            model_correction_retries: ModelCorrectionRetryPreset::Limit(3),
             tool_retries: Some(1),
             timeout_ms: None,
         },
@@ -489,4 +491,4 @@ assert_eq!(result.output, "ok");
 # }
 ```
 
-Specs support named and inline policy sections for retry, approval, streaming, observability, environment, and durability. Retry, output, model, selected toolsets, selected subagents, registered skill roots, capability bundles, approval-required tools, and `approval_required`, `deferred`, `dynamic`, `dynamic_search`, `filtered`, and `renamed` toolset wrappers are executable through `AgentSpec::builder`. Hosts can register additional wrapper kinds with `AgentSpecRegistry::with_toolset_wrapper_factory` and resolve inner toolsets with `AgentSpecRegistry::resolve_toolset`. `AgentSpec::runtime_builder` can bind a registered environment provider from the resolved environment or workspace policy, and `SubagentConfig::from_agent_spec` applies the child spec's registered environment provider plus declared `inherit_hooks` / `inherit_capabilities` policy to delegated child contexts. Host adapters and MCP servers are stable names resolved by the host registry, which keeps live clients and credentials outside serialized files.
+Specs support named and inline policy sections for retry, approval, streaming, observability, environment, and durability. Retry presets can set category-specific tool/output budgets plus the run-wide `model_correction_retries` ceiling. For serialized retry presets, an omitted aggregate field inherits the lower layer, `null` disables it, and an integer sets an explicit limit. Retry, output, model, selected toolsets, selected subagents, registered skill roots, capability bundles, approval-required tools, and `approval_required`, `deferred`, `dynamic`, `dynamic_search`, `filtered`, and `renamed` toolset wrappers are executable through `AgentSpec::builder`. Hosts can register additional wrapper kinds with `AgentSpecRegistry::with_toolset_wrapper_factory` and resolve inner toolsets with `AgentSpecRegistry::resolve_toolset`. `AgentSpec::runtime_builder` can bind a registered environment provider from the resolved environment or workspace policy, and `SubagentConfig::from_agent_spec` applies the child spec's registered environment provider plus declared `inherit_hooks` / `inherit_capabilities` policy to delegated child contexts. Host adapters and MCP servers are stable names resolved by the host registry, which keeps live clients and credentials outside serialized files.

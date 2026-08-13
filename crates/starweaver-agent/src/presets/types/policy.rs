@@ -3,6 +3,57 @@ use starweaver_runtime::AgentRuntimePolicy;
 
 use super::is_false;
 
+/// Run-wide model correction setting in a retry preset.
+///
+/// An omitted field inherits the lower policy layer, `null` disables the ceiling, and an integer
+/// sets an explicit limit.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ModelCorrectionRetryPreset {
+    /// Inherit the lower policy layer.
+    #[default]
+    Inherit,
+    /// Disable the run-wide model correction ceiling.
+    Disabled,
+    /// Set an explicit run-wide correction limit.
+    Limit(usize),
+}
+
+impl ModelCorrectionRetryPreset {
+    const fn is_inherit(&self) -> bool {
+        matches!(self, Self::Inherit)
+    }
+
+    const fn apply(self, runtime: &mut AgentRuntimePolicy) {
+        match self {
+            Self::Inherit => {}
+            Self::Disabled => runtime.model_correction_retries = None,
+            Self::Limit(limit) => runtime.model_correction_retries = Some(limit),
+        }
+    }
+}
+
+impl Serialize for ModelCorrectionRetryPreset {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Inherit | Self::Disabled => serializer.serialize_none(),
+            Self::Limit(limit) => serializer.serialize_some(limit),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ModelCorrectionRetryPreset {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Option::<usize>::deserialize(deserializer)
+            .map(|limit| limit.map_or(Self::Disabled, Self::Limit))
+    }
+}
+
 /// Approval policy preset for tools and supports.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ApprovalPolicyPreset {
@@ -26,6 +77,12 @@ pub struct RetryPolicyPreset {
     /// Output validation retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_retries: Option<usize>,
+    /// Run-wide model correction retry budget across tools and output validation.
+    #[serde(
+        default,
+        skip_serializing_if = "ModelCorrectionRetryPreset::is_inherit"
+    )]
+    pub model_correction_retries: ModelCorrectionRetryPreset,
     /// Agent-level function tool retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_retries: Option<usize>,
@@ -42,6 +99,9 @@ impl RetryPolicyPreset {
         if overlay.output_retries.is_some() {
             self.output_retries = overlay.output_retries;
         }
+        if !overlay.model_correction_retries.is_inherit() {
+            self.model_correction_retries = overlay.model_correction_retries;
+        }
         if overlay.tool_retries.is_some() {
             self.tool_retries = overlay.tool_retries;
         }
@@ -57,6 +117,7 @@ impl RetryPolicyPreset {
         if let Some(output_retries) = self.output_retries {
             runtime.output_retries = output_retries;
         }
+        self.model_correction_retries.apply(runtime);
     }
 }
 

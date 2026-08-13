@@ -38,6 +38,13 @@ struct OpenAiSessionBinding {
     x_session_id: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::agent) enum RequestPromptKind {
+    Initial,
+    Correction,
+    Continuation,
+}
+
 impl Agent {
     fn attach_static_instruction_parts(&self, request: &mut ModelRequest) {
         if self.instructions.is_empty() {
@@ -57,7 +64,7 @@ impl Agent {
         state: &AgentRunState,
         prompt: &str,
         initial_content: &[ContentPart],
-        is_initial_request: bool,
+        prompt_kind: RequestPromptKind,
         run_id: &RunId,
         conversation_id: &ConversationId,
     ) -> ModelRequest {
@@ -69,7 +76,7 @@ impl Agent {
                     parts.push(media_prompt);
                 }
             }
-        } else if is_initial_request {
+        } else if matches!(prompt_kind, RequestPromptKind::Initial) {
             parts.push(ModelRequestPart::UserPrompt {
                 content: if initial_content.is_empty() {
                     vec![ContentPart::text(prompt)]
@@ -81,10 +88,15 @@ impl Agent {
             });
         } else {
             let mut metadata = serde_json::Map::new();
-            if is_steering_guard_prompt(prompt) {
+            let is_steering_guard = is_steering_guard_prompt(prompt);
+            if matches!(prompt_kind, RequestPromptKind::Continuation) || is_steering_guard {
                 metadata.insert(
                     "starweaver.kind".to_string(),
-                    serde_json::json!("steering_guard"),
+                    serde_json::json!(if is_steering_guard {
+                        "steering_guard"
+                    } else {
+                        "model_continuation"
+                    }),
                 );
                 metadata.insert(
                     INSTRUCTION_DYNAMIC_METADATA.to_string(),

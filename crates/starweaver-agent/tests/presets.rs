@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use starweaver_agent::{
-    AgentSpec, AgentSpecRegistry, FunctionModel, FunctionModelInfo, ModelSettings, TestModel,
-    get_model_config, get_model_settings, model_runtime_preset,
+    AgentSpec, AgentSpecRegistry, FunctionModel, FunctionModelInfo, ModelCorrectionRetryPreset,
+    ModelSettings, RetryPolicyPreset, TestModel, get_model_config, get_model_settings,
+    model_runtime_preset,
 };
 use starweaver_context::AgentContext;
 use starweaver_core::SessionId;
@@ -24,6 +25,8 @@ preset:
   runtime:
     max_steps: 4
     output_retries: 1
+  retry:
+    model_correction_retries: 0
 ",
     )
     .unwrap();
@@ -31,10 +34,117 @@ preset:
         .with_model("test-model", Arc::new(TestModel::with_text("from spec")));
 
     let agent = spec.builder(&registry).unwrap().build();
+    assert_eq!(
+        spec.preset.retry.as_ref().unwrap().model_correction_retries,
+        ModelCorrectionRetryPreset::Limit(0)
+    );
     let result = agent.run("hello").await.unwrap();
 
     assert_eq!(spec.name, "helper");
     assert_eq!(result.output, "from spec");
+}
+
+#[tokio::test]
+async fn agent_spec_applies_run_wide_model_correction_budget() {
+    let spec = AgentSpec::from_yaml(
+        r"
+name: strict-helper
+model:
+  model_id: test-model
+preset:
+  retry:
+    output_retries: 1
+    model_correction_retries: 0
+output:
+  schema:
+    name: answer
+    schema:
+      type: object
+      required: [answer]
+    strict: true
+",
+    )
+    .unwrap();
+    let registry = AgentSpecRegistry::new()
+        .with_model("test-model", Arc::new(TestModel::with_text("not json")));
+
+    let error = spec
+        .builder(&registry)
+        .unwrap()
+        .build()
+        .run("hello")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        starweaver_agent::AgentError::ModelCorrectionRetryLimitExceeded {
+            retries: 0,
+            max_retries: 0
+        }
+    ));
+}
+
+#[tokio::test]
+async fn retry_preset_null_disables_named_model_correction_limit() {
+    let spec = AgentSpec::from_yaml(
+        r"
+name: disabled-correction-limit
+model:
+  model_id: test-model
+preset:
+  retry_preset: bounded
+  retry:
+    model_correction_retries: null
+output:
+  retries: 1
+  schema:
+    name: answer
+    schema:
+      type: object
+      required: [answer]
+    strict: true
+",
+    )
+    .unwrap();
+    assert_eq!(
+        spec.preset.retry.as_ref().unwrap().model_correction_retries,
+        ModelCorrectionRetryPreset::Disabled
+    );
+    let registry = AgentSpecRegistry::new()
+        .with_model(
+            "test-model",
+            Arc::new(TestModel::with_responses(vec![
+                ModelResponse::text("not json"),
+                ModelResponse::text(r#"{"answer":"ok"}"#),
+            ])),
+        )
+        .with_retry_preset(
+            "bounded",
+            RetryPolicyPreset {
+                model_correction_retries: ModelCorrectionRetryPreset::Limit(0),
+                ..RetryPolicyPreset::default()
+            },
+        );
+
+    let result = spec
+        .builder(&registry)
+        .unwrap()
+        .build()
+        .run("hello")
+        .await
+        .unwrap();
+
+    assert_eq!(result.structured_output.unwrap()["answer"], "ok");
+}
+
+#[test]
+fn retry_preset_omission_is_explicitly_inherited() {
+    let inherited = RetryPolicyPreset::default();
+    assert_eq!(
+        inherited.model_correction_retries,
+        ModelCorrectionRetryPreset::Inherit
+    );
 }
 
 #[test]

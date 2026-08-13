@@ -444,6 +444,7 @@ async fn pending_steering_guard_streams_control_event_without_output_retry() {
     let result = Agent::new(model)
         .with_policy(AgentRuntimePolicy {
             output_retries: 0,
+            model_correction_retries: Some(0),
             ..AgentRuntimePolicy::default()
         })
         .with_capability(Arc::new(InjectSteeringOnValidation::default()))

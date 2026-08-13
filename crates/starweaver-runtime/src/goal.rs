@@ -16,7 +16,7 @@ use crate::{
 pub const GOAL_CAPABILITY_ID: &str = "starweaver.goal";
 /// Marker the model must place on its own line when the objective is complete.
 pub const GOAL_COMPLETE_MARKER: &str = "[GOAL_COMPLETE]";
-/// Context event emitted before another goal retry.
+/// Context event emitted before another goal continuation.
 pub const GOAL_ITERATION_EVENT_KIND: &str = "goal_iteration";
 /// Context event emitted when goal mode stops.
 pub const GOAL_COMPLETE_EVENT_KIND: &str = "goal_complete";
@@ -44,7 +44,7 @@ impl GoalRunOptions {
         &self.objective
     }
 
-    /// Return the maximum retry iterations.
+    /// Return the maximum continuation iterations.
     #[must_use]
     pub const fn max_iterations(&self) -> usize {
         self.max_iterations
@@ -57,7 +57,7 @@ impl GoalRunOptions {
 pub enum GoalCompleteReason {
     /// The model emitted the completion marker and no post-handoff audit is pending.
     Verified,
-    /// The retry iteration budget was exhausted.
+    /// The continuation iteration budget was exhausted.
     MaxIterations,
     /// The host cancelled the run.
     Cancelled,
@@ -81,7 +81,7 @@ impl GoalCompleteReason {
     }
 }
 
-/// Runtime capability that keeps `/goal` inside the agent output retry loop.
+/// Runtime capability that keeps `/goal` inside the normal model continuation loop.
 #[derive(Debug)]
 pub struct GoalCapability {
     options: GoalRunOptions,
@@ -113,7 +113,7 @@ impl GoalCapability {
         }
 
         state.iteration = next_iteration;
-        GoalValidationAction::Retry {
+        GoalValidationAction::Continue {
             iteration: state.iteration,
             prompt,
         }
@@ -206,9 +206,9 @@ impl AgentCapability for GoalCapability {
 
         match action {
             GoalValidationAction::Done => Ok(()),
-            GoalValidationAction::Retry { iteration, prompt } => {
+            GoalValidationAction::Continue { iteration, prompt } => {
                 publish_goal_iteration(context, &self.options, iteration);
-                Err(CapabilityError::ModelRetry(prompt))
+                Err(CapabilityError::ModelContinuation(prompt))
             }
             GoalValidationAction::Complete { iteration, reason } => {
                 publish_goal_complete(context, &self.options, iteration, reason);
@@ -221,7 +221,7 @@ impl AgentCapability for GoalCapability {
 #[derive(Debug)]
 enum GoalValidationAction {
     Done,
-    Retry {
+    Continue {
         iteration: usize,
         prompt: String,
     },
@@ -276,7 +276,7 @@ pub fn has_completion_marker(output: &str) -> bool {
         .any(|line| line.trim() == GOAL_COMPLETE_MARKER)
 }
 
-/// Build the standard continuation prompt for goal-mode retry.
+/// Build the standard continuation prompt for a goal-mode iteration.
 #[must_use]
 pub fn build_goal_check_prompt(objective: &str, iteration: usize, max_iterations: usize) -> String {
     format!(
@@ -370,7 +370,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn goal_retries_until_marker_or_budget() {
+    async fn goal_continues_until_marker_or_budget() {
         let capability = GoalCapability::new(GoalRunOptions::new("finish task", 1));
         let mut run_state = AgentRunState::new(RunId::new(), ConversationId::new());
         let mut context = AgentContext::new(AgentId::default());
@@ -379,13 +379,16 @@ mod tests {
             .on_run_start_with_context(&mut run_state, &mut context)
             .await
             .unwrap_or_else(|error| panic!("goal start failed: {error}"));
-        let retry = capability
+        let continuation = capability
             .validate_output_with_context(&mut run_state, &mut context, "not done")
             .await;
-        let Err(retry) = retry else {
-            panic!("goal validation should retry without marker");
+        let Err(continuation) = continuation else {
+            panic!("goal validation should continue without marker");
         };
-        assert!(matches!(retry, CapabilityError::ModelRetry(_)));
+        assert!(matches!(
+            continuation,
+            CapabilityError::ModelContinuation(_)
+        ));
         assert_eq!(context.events.events()[0].kind, GOAL_ITERATION_EVENT_KIND);
 
         capability
@@ -400,7 +403,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn completion_after_handoff_requires_audit_retry() {
+    async fn completion_after_handoff_requires_audit_continuation() {
         let capability = GoalCapability::new(GoalRunOptions::new("finish task", 2));
         let mut run_state = AgentRunState::new(RunId::new(), ConversationId::new());
         let mut context = AgentContext::new(AgentId::default());
@@ -410,13 +413,16 @@ mod tests {
             .await
             .unwrap_or_else(|error| panic!("goal start failed: {error}"));
         context.publish_event(AgentEvent::new("compact_complete", json!({})));
-        let retry = capability
+        let continuation = capability
             .validate_output_with_context(&mut run_state, &mut context, "done\n[GOAL_COMPLETE]")
             .await;
-        let Err(retry) = retry else {
-            panic!("goal validation should retry after context handoff");
+        let Err(continuation) = continuation else {
+            panic!("goal validation should continue after context handoff");
         };
-        assert!(matches!(retry, CapabilityError::ModelRetry(_)));
+        assert!(matches!(
+            continuation,
+            CapabilityError::ModelContinuation(_)
+        ));
         assert!(matches!(
             context.events.events().last(),
             Some(event) if event.kind == GOAL_ITERATION_EVENT_KIND
@@ -424,7 +430,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn goal_capability_runs_inside_output_retry_loop() {
+    async fn goal_capability_uses_normal_model_continuations() {
         let calls = Arc::new(AtomicUsize::new(0));
         let model_calls = Arc::clone(&calls);
         let model = FunctionModel::new(
@@ -432,18 +438,19 @@ mod tests {
                   _settings: Option<ModelSettings>,
                   _info: FunctionModelInfo| {
                 let call = model_calls.fetch_add(1, Ordering::SeqCst);
-                if call == 0 {
-                    Ok(ModelResponse::text("not done yet"))
+                if call < 4 {
+                    Ok(ModelResponse::text(format!("not done yet: {call}")))
                 } else {
                     Ok(ModelResponse::text("done\n[GOAL_COMPLETE]"))
                 }
             },
         );
         let agent = Agent::new(Arc::new(model))
-            .with_output_policy(OutputPolicy::new().with_retries(7))
+            .with_output_policy(OutputPolicy::new().with_retries(0))
+            .with_model_correction_retries(Some(0))
             .with_capability(Arc::new(GoalCapability::new(GoalRunOptions::new(
                 "finish task",
-                2,
+                5,
             ))));
 
         let mut events = Vec::new();
@@ -452,11 +459,36 @@ mod tests {
             .unwrap_or_else(|error| panic!("goal run should succeed: {error}"));
 
         assert_eq!(result.output, "done\n[GOAL_COMPLETE]");
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert!(events.iter().any(|record| matches!(
-            record.event,
-            AgentStreamEvent::OutputRetry { retries: 1, .. }
-        )));
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        assert!(
+            !events
+                .iter()
+                .any(|record| matches!(record.event, AgentStreamEvent::OutputRetry { .. }))
+        );
+        let continuation_request = result.messages.iter().find_map(|message| match message {
+            ModelMessage::Request(request)
+                if request.parts.iter().any(|part| {
+                    matches!(
+                        part,
+                        starweaver_model::ModelRequestPart::Instruction { metadata, .. }
+                            if metadata.get("starweaver.kind")
+                                == Some(&serde_json::json!("model_continuation"))
+                    )
+                }) =>
+            {
+                Some(request)
+            }
+            _ => None,
+        });
+        assert!(continuation_request.is_some());
+        assert!(!result.messages.iter().any(|message| match message {
+            ModelMessage::Request(request) =>
+                request.parts.iter().any(|part| matches!(
+                    part,
+                    starweaver_model::ModelRequestPart::RetryPrompt { .. }
+                )),
+            ModelMessage::Response(_) => false,
+        }));
         assert!(events.iter().any(|record| {
             matches!(
                 &record.event,

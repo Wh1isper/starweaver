@@ -13,7 +13,8 @@ pub use agent_spec::{AgentSpec, AgentSpecHostPolicies, SdkPreset};
 pub use error::AgentSpecError;
 pub use policy::{
     ApprovalPolicyPreset, DurabilityPolicyPreset, EnvironmentPolicyPreset,
-    ObservabilityPolicyPreset, RetryPolicyPreset, StreamingPolicyPreset,
+    ModelCorrectionRetryPreset, ObservabilityPolicyPreset, RetryPolicyPreset,
+    StreamingPolicyPreset,
 };
 pub use resource::{
     HostAdapterSpec, HostPolicySpec, McpServerSpec, SkillBundleSpec, TemplateStringSpec,

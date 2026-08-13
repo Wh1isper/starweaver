@@ -8,8 +8,30 @@ use async_trait::async_trait;
 use starweaver_model::{
     ModelMessage, ModelRequestPart, ModelResponse, ModelResponsePart, TestModel, ToolCallPart,
 };
-use starweaver_runtime::{Agent, AgentCapability, CapabilityResult, RetryEventKind};
+use starweaver_runtime::{
+    Agent, AgentCapability, AgentError, AgentRuntimePolicy, CapabilityError, CapabilityResult,
+    RetryEventKind,
+};
 use starweaver_tools::{FunctionTool, ToolContext, ToolError, ToolRegistry, ToolResult};
+
+struct RequireGoodOutput;
+
+#[async_trait]
+impl AgentCapability for RequireGoodOutput {
+    async fn validate_output(
+        &self,
+        _state: &mut starweaver_runtime::AgentRunState,
+        output: &str,
+    ) -> CapabilityResult<()> {
+        if output == "good" {
+            Ok(())
+        } else {
+            Err(CapabilityError::ModelRetry(
+                "return exactly good".to_string(),
+            ))
+        }
+    }
+}
 
 fn retry_response(call_id: &str, tool_name: &str) -> ModelResponse {
     ModelResponse {
@@ -224,6 +246,7 @@ async fn unexpected_execution_error_retries_inside_tool_registry_without_model_r
 
     let result = match Agent::new(model.clone())
         .with_tools(ToolRegistry::new().with_tool(Arc::new(tool)))
+        .with_model_correction_retries(Some(0))
         .run("call transient")
         .await
     {
@@ -291,6 +314,191 @@ async fn capability_hooks_observe_final_tool_boundary_not_internal_retries() {
             "after:flaky:false",
         ]
     );
+}
+
+#[tokio::test]
+async fn successful_tool_call_resets_category_budget_but_not_run_wide_budget() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let calls_clone = calls.clone();
+    let tool = FunctionTool::new(
+        "resettable",
+        Some("Fail, succeed, then fail again".to_string()),
+        serde_json::json!({"type": "object"}),
+        move |ctx: ToolContext, args: serde_json::Value| {
+            let calls = calls_clone.clone();
+            async move {
+                calls.lock().unwrap().push((ctx.retry, ctx.max_retries));
+                if ctx.retry == 0 {
+                    Err(ToolError::ModelRetry {
+                        tool: "resettable".to_string(),
+                        message: "correct the call".to_string(),
+                    })
+                } else {
+                    Ok(ToolResult::new(args))
+                }
+            }
+        },
+    )
+    .with_max_retries(1);
+    let model = Arc::new(TestModel::with_responses(vec![
+        retry_response("call_1", "resettable"),
+        retry_response("call_2", "resettable"),
+        retry_response("call_3", "resettable"),
+    ]));
+
+    let error = Agent::new(model)
+        .with_tools(ToolRegistry::new().with_tool(Arc::new(tool)))
+        .with_model_correction_retries(Some(1))
+        .run("exercise reset semantics")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        AgentError::ModelCorrectionRetryLimitExceeded {
+            retries: 1,
+            max_retries: 1
+        }
+    ));
+    assert_eq!(calls.lock().unwrap().as_slice(), &[(0, 1), (1, 1), (0, 1)]);
+}
+
+#[tokio::test]
+async fn run_wide_correction_budget_counts_each_parallel_tool_correction() {
+    fn retrying_tool(name: &'static str) -> starweaver_tools::DynTool {
+        Arc::new(FunctionTool::new(
+            name,
+            Some(format!("Retry {name}")),
+            serde_json::json!({"type": "object"}),
+            move |_ctx: ToolContext, _args: serde_json::Value| async move {
+                Err(ToolError::InvalidArguments {
+                    tool: name.to_string(),
+                    message: "correct arguments".to_string(),
+                })
+            },
+        ))
+    }
+
+    let response = ModelResponse {
+        parts: vec![
+            ModelResponsePart::ToolCall(ToolCallPart {
+                id: "call_alpha".to_string(),
+                name: "alpha".to_string(),
+                arguments: serde_json::json!({}).into(),
+            }),
+            ModelResponsePart::ToolCall(ToolCallPart {
+                id: "call_beta".to_string(),
+                name: "beta".to_string(),
+                arguments: serde_json::json!({}).into(),
+            }),
+        ],
+        ..ModelResponse::text("")
+    };
+    let model = Arc::new(TestModel::with_responses(vec![response]));
+    let tools = ToolRegistry::new()
+        .with_tool(retrying_tool("alpha"))
+        .with_tool(retrying_tool("beta"));
+
+    let error = Agent::new(model)
+        .with_tools(tools)
+        .with_policy(AgentRuntimePolicy {
+            model_correction_retries: Some(1),
+            ..AgentRuntimePolicy::default()
+        })
+        .run("call both tools")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        AgentError::ModelCorrectionRetryLimitExceeded {
+            retries: 1,
+            max_retries: 1
+        }
+    ));
+}
+
+#[tokio::test]
+async fn run_wide_correction_budget_is_shared_by_tool_and_output_corrections() {
+    let tool = FunctionTool::new(
+        "shared",
+        Some("Retry once".to_string()),
+        serde_json::json!({"type": "object"}),
+        |ctx: ToolContext, args: serde_json::Value| async move {
+            if ctx.retry == 0 {
+                Err(ToolError::ModelRetry {
+                    tool: "shared".to_string(),
+                    message: "correct the tool call".to_string(),
+                })
+            } else {
+                Ok(ToolResult::new(args))
+            }
+        },
+    )
+    .with_max_retries(1);
+    let model = Arc::new(TestModel::with_responses(vec![
+        retry_response("call_1", "shared"),
+        retry_response("call_2", "shared"),
+        ModelResponse::text("bad"),
+    ]));
+
+    let error = Agent::new(model.clone())
+        .with_tools(ToolRegistry::new().with_tool(Arc::new(tool)))
+        .with_capability(Arc::new(RequireGoodOutput))
+        .with_policy(AgentRuntimePolicy {
+            output_retries: 1,
+            model_correction_retries: Some(1),
+            ..AgentRuntimePolicy::default()
+        })
+        .run("exercise shared budget")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        AgentError::ModelCorrectionRetryLimitExceeded {
+            retries: 1,
+            max_retries: 1
+        }
+    ));
+    assert_eq!(model.captured_messages().len(), 3);
+}
+
+#[tokio::test]
+async fn run_wide_correction_budget_is_fresh_for_each_run() {
+    let tool = FunctionTool::new(
+        "fresh",
+        Some("Retry once per run".to_string()),
+        serde_json::json!({"type": "object"}),
+        |ctx: ToolContext, args: serde_json::Value| async move {
+            if ctx.retry == 0 {
+                Err(ToolError::ModelRetry {
+                    tool: "fresh".to_string(),
+                    message: "retry once".to_string(),
+                })
+            } else {
+                Ok(ToolResult::new(args))
+            }
+        },
+    )
+    .with_max_retries(1);
+    let model = Arc::new(TestModel::with_responses(vec![
+        retry_response("run_1_call_1", "fresh"),
+        retry_response("run_1_call_2", "fresh"),
+        ModelResponse::text("first done"),
+        retry_response("run_2_call_1", "fresh"),
+        retry_response("run_2_call_2", "fresh"),
+        ModelResponse::text("second done"),
+    ]));
+    let agent = Agent::new(model)
+        .with_tools(ToolRegistry::new().with_tool(Arc::new(tool)))
+        .with_model_correction_retries(Some(1));
+
+    let first = agent.clone().run("first").await.unwrap();
+    let second = agent.run("second").await.unwrap();
+
+    assert_eq!(first.output, "first done");
+    assert_eq!(second.output, "second done");
 }
 
 struct ToolBoundaryRecorder {

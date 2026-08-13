@@ -112,6 +112,11 @@ pub enum AgentToolExecutionMode {
     Sequential,
 }
 
+#[allow(clippy::unnecessary_wraps)]
+const fn default_model_correction_retries() -> Option<usize> {
+    Some(3)
+}
+
 /// Runtime policy for bare agent runs.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AgentRuntimePolicy {
@@ -119,6 +124,14 @@ pub struct AgentRuntimePolicy {
     pub max_steps: usize,
     /// Maximum output validation retries.
     pub output_retries: usize,
+    /// Run-wide model correction retry limit across tools and output validation.
+    ///
+    /// Unlike category-specific limits, this counter never resets after a successful tool call.
+    /// Set it to `None` to disable only the run-wide correction limit. Provider request retries,
+    /// stream recovery, internal tool execution retries, steering, and goal continuations do not
+    /// consume this budget.
+    #[serde(default = "default_model_correction_retries")]
+    pub model_correction_retries: Option<usize>,
     /// How to handle ordinary tool calls returned alongside a final output function.
     #[serde(default)]
     pub end_strategy: AgentEndStrategy,
@@ -132,6 +145,7 @@ impl Default for AgentRuntimePolicy {
         Self {
             max_steps: 10_000,
             output_retries: 1,
+            model_correction_retries: default_model_correction_retries(),
             end_strategy: AgentEndStrategy::Early,
             tool_execution: AgentToolExecutionMode::Parallel,
         }
@@ -167,6 +181,14 @@ pub enum AgentError {
     OutputRetryLimitExceeded {
         /// Retry count.
         retries: usize,
+    },
+    /// Run-wide model correction retry budget was exceeded.
+    #[error("model correction retry limit exceeded after {max_retries} retries")]
+    ModelCorrectionRetryLimitExceeded {
+        /// Number of corrections already consumed in this run.
+        retries: usize,
+        /// Run-wide correction retry limit.
+        max_retries: usize,
     },
     /// Tool retry budget was exceeded.
     #[error("tool {tool:?} exceeded max retries count of {max_retries}")]
@@ -213,6 +235,9 @@ impl AgentError {
             Self::StructuredOutput(_) => "structured_output_error",
             Self::DynamicInstruction(_) => "dynamic_instruction_error",
             Self::OutputRetryLimitExceeded { .. } => "output_retry_limit_exceeded",
+            Self::ModelCorrectionRetryLimitExceeded { .. } => {
+                "model_correction_retry_limit_exceeded"
+            }
             Self::ToolRetryLimitExceeded { .. } => "tool_retry_limit_exceeded",
             Self::StepLimitExceeded { .. } => "step_limit_exceeded",
             Self::UsageLimit(_) => "usage_limit_exceeded",
@@ -238,6 +263,9 @@ impl AgentError {
             Self::DynamicInstruction(_) => "dynamic instruction generation failed".to_string(),
             Self::OutputRetryLimitExceeded { retries } => {
                 format!("output retry limit exceeded after {retries} retries")
+            }
+            Self::ModelCorrectionRetryLimitExceeded { max_retries, .. } => {
+                format!("model correction retry limit exceeded after {max_retries} retries")
             }
             Self::ToolRetryLimitExceeded { max_retries, .. } => {
                 format!("tool retry limit exceeded after {max_retries} retries")

@@ -73,7 +73,7 @@ SDK policy presets configure common app behavior while runtime semantics remain 
 
 - output policy presets for text, JSON schema, typed output, and output functions
 - approval presets for shell, edit, file write, network, and deferred tools
-- retry presets for model, tool, and output validation
+- retry presets for per-tool and output correction categories, the run-wide model-correction ceiling, and independent execution recovery
 - streaming presets for event collection, event handling, and service stream adapters
 - observability presets for OTel GenAI spans, Langfuse metadata, and content redaction
 - environment presets for local, process, sandbox, and composite providers
@@ -89,7 +89,7 @@ Model presets live in `starweaver-model` and are re-exported by `starweaver-agen
 P0 policy presets should be serializable, composable, and directly usable by `AgentSpec`:
 
 - `approval_preset`: common approval profiles for shell, edit, write, network, download, and deferred tools
-- `retry_preset`: model retry, tool retry, output validation retry, and timeout defaults
+- `retry_preset`: tool/output category retry, run-wide model-correction retry, internal execution retry, and timeout defaults; the aggregate preset field is three-state so omission inherits, `null` disables, and an integer sets a limit
 - `streaming_preset`: collected events, callback handlers, stream replay metadata, and service stream adapters
 - `observability_preset`: trace recorder selection, W3C trace propagation, OTel/Langfuse metadata, sampling, and redaction defaults
 - `environment_preset`: local, virtual, process-capable, sandbox, and composite provider profiles
