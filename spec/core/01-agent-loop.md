@@ -71,6 +71,7 @@ Tool-batch preparation is a fourth typed phase boundary and is distinct from the
 
 - `ExecuteTools`, carrying ordinary calls and any final output held until exhaustive tool execution finishes;
 - `PrepareRequestForOutputRetry`, carrying the next retry prompt and retry count;
+- `PrepareRequestForContinuation`, carrying a normal continuation instruction without retry accounting;
 - `PrepareRequestForSteering`, carrying the steering guard prompt;
 - `Finalize`, carrying a completed output-function result.
 
@@ -106,7 +107,7 @@ Tool execution rules:
 - Duplicate calls to the same tool name in one batch execute sequentially to avoid implicit shared-state races.
 - Tool returns are applied to model history in the original model tool-call order even when execution completes out of order.
 - Tool calls are counted after successful execution.
-- Per-tool retry budgets are independent.
+- Per-tool model-correction budgets are independent and reset after that tool succeeds; a separate run-wide model-correction counter spans all tool and output corrections and never resets during the run.
 - Approval and deferred tool returns are represented as structured control-flow metadata.
 - Prepare-tools hooks may annotate, hide, or reorder tool definitions before each model call.
 - Capabilities may contribute tools and observe lifecycle events.
@@ -120,7 +121,7 @@ Output handling has four supported modes:
 - typed structured parsing
 - output function calls
 
-Validation runs after the model response and before completion. A validator may accept the output, request a retry with feedback, or fail the run after retry budget exhaustion. Output functions can end the run and return their result directly to the application.
+Validation runs after the model response and before completion. A validator may accept the output, request a semantic retry with feedback, request a normal model continuation, or fail the run after retry budget exhaustion. Semantic tool/output corrections consume their category budget and the run-wide aggregate correction budget. Provider request recovery, stream recovery, internal unexpected tool execution retry, steering, and goal continuation are distinct failure domains and do not consume the aggregate. Correction prompts are represented as `RetryPrompt`; typed continuations are represented as `Instruction`. Output functions can end the run and return their result directly to the application.
 
 ## Streaming Contract
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use starweaver_agent::{
     AgentSpec, AgentSpecError, AgentSpecRegistry, HostAdapterSpec, McpServerSpec,
-    RetryPolicyPreset, TestModel,
+    ModelCorrectionRetryPreset, RetryPolicyPreset, TestModel,
 };
 use starweaver_model::{ModelResponse, tool_call_response};
 
@@ -41,6 +41,7 @@ mcp_servers:
             RetryPolicyPreset {
                 max_steps: Some(1),
                 output_retries: Some(1),
+                model_correction_retries: ModelCorrectionRetryPreset::Limit(3),
                 tool_retries: Some(1),
                 timeout_ms: None,
             },

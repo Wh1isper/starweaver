@@ -265,6 +265,7 @@
     "ModelConfig",
     "ModelConfigPreset",
     "ModelConfigPresetData",
+    "ModelCorrectionRetryPreset",
     "ModelExecutionHook",
     "ModelExecutionMetadata",
     "ModelPreset",

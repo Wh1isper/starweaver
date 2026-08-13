@@ -7,9 +7,10 @@ mod types;
 pub use registry::{AgentSpecRegistry, AgentSpecToolsetWrapperFactory};
 pub use types::{
     AgentSpec, AgentSpecError, AgentSpecHostPolicies, ApprovalPolicyPreset, DurabilityPolicyPreset,
-    EnvironmentPolicyPreset, HostAdapterSpec, HostPolicySpec, McpServerSpec, ModelPreset,
-    ObservabilityPolicyPreset, OutputSpec, RetryPolicyPreset, SdkPreset, SkillBundleSpec,
-    StreamingPolicyPreset, TemplateStringSpec, ToolsetWrapperSpec, WorkspacePolicySpec,
+    EnvironmentPolicyPreset, HostAdapterSpec, HostPolicySpec, McpServerSpec,
+    ModelCorrectionRetryPreset, ModelPreset, ObservabilityPolicyPreset, OutputSpec,
+    RetryPolicyPreset, SdkPreset, SkillBundleSpec, StreamingPolicyPreset, TemplateStringSpec,
+    ToolsetWrapperSpec, WorkspacePolicySpec,
 };
 
 use starweaver_runtime::OutputPolicy;

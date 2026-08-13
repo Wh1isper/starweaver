@@ -26,9 +26,8 @@ use starweaver_model::{
     StreamDelta,
 };
 use starweaver_runtime::{
-    AgentCapability, AgentRunState, AgentStreamEvent, CapabilityResult, GoalCapability,
-    GoalRunOptions, ModelResponseStreamEvent, OutputPolicy,
-    project_stream_records_for_durable_evidence,
+    Agent, AgentCapability, AgentRunState, AgentStreamEvent, CapabilityResult, GoalCapability,
+    GoalRunOptions, ModelResponseStreamEvent, project_stream_records_for_durable_evidence,
 };
 use starweaver_session::{
     ApprovalDecision, ApprovalRecord, ApprovalStatus, DeferredToolRecord, PreparedContinuation,
@@ -67,7 +66,7 @@ pub struct CliRunPolicy {
 pub struct CliGoalRunPolicy {
     /// Goal objective.
     pub objective: String,
-    /// Maximum runtime goal retry iterations.
+    /// Maximum runtime goal continuation iterations.
     pub max_iterations: usize,
 }
 
@@ -303,6 +302,14 @@ pub fn execute_agent_session_with_channels(
     )
 }
 
+fn apply_goal_policy(mut agent: Agent, policy: &CliRunPolicy) -> Agent {
+    if let Some(goal) = policy.goal.as_ref() {
+        let options = GoalRunOptions::new(goal.objective.clone(), goal.max_iterations);
+        agent = agent.with_capability(Arc::new(GoalCapability::new(options)));
+    }
+    agent
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn execute_agent_session_with_host(
     input: PromptInput,
@@ -319,19 +326,13 @@ pub fn execute_agent_session_with_host(
     admission_cancel_receiver: Option<mpsc::Receiver<()>>,
     host: CliAgentExecutionHost,
 ) -> CliResult<CliRunExecution> {
-    let mut agent = profile.build_agent_with_delegation(
+    let agent = profile.build_agent_with_delegation(
         host.delegation_mode,
         host.background_subagent_supervisor.clone(),
     )?;
+    let mut agent = apply_goal_policy(agent, policy);
     let cancellation_token = (cancel_receiver.is_some() || admission_cancel_receiver.is_some())
         .then(CancellationToken::new);
-    if let Some(goal) = policy.goal.as_ref() {
-        let options = GoalRunOptions::new(goal.objective.clone(), goal.max_iterations);
-        let retry_budget = options.max_iterations().saturating_add(5);
-        agent = agent
-            .with_output_policy(OutputPolicy::new().with_retries(retry_budget))
-            .with_capability(Arc::new(GoalCapability::new(options)));
-    }
     let observed_records = Arc::new(Mutex::new(Vec::new()));
     agent = agent.with_stream_observer(Arc::new(CliStreamObserver {
         sender: stream_sender,
@@ -969,7 +970,7 @@ mod tests {
     };
 
     use starweaver_agent::{
-        AgentBuilder, AgentSession, FunctionModel, FunctionModelInfo, ResumableState,
+        AgentBuilder, AgentSession, FunctionModel, FunctionModelInfo, ResumableState, TestModel,
     };
     use starweaver_context::AgentContext;
     use starweaver_core::{CancellationToken, ConversationId, RunId, SessionId};
@@ -981,19 +982,55 @@ mod tests {
         ModelResponseStreamEvent, ModelSettings, PartDelta, PartEnd, PartStart, ProtocolFamily,
         providers::openai_responses::OpenAiResponsesAdapter,
     };
-    use starweaver_runtime::{AgentCapability, AgentRunState, AgentStreamEvent, AgentStreamRecord};
+    use starweaver_runtime::{
+        AgentCapability, AgentRunState, AgentRuntimePolicy, AgentStreamEvent, AgentStreamRecord,
+    };
     use starweaver_session::{RunRecord, RunStatus};
     use starweaver_stream::DisplayMessageKind;
 
     use super::{
-        CLI_GUIDANCE_KEY_METADATA, CLI_GUIDANCE_ORIGIN, CliGuidanceAdapter,
+        CLI_GUIDANCE_KEY_METADATA, CLI_GUIDANCE_ORIGIN, CliGoalRunPolicy, CliGuidanceAdapter,
         CliPromptContentAdapter, CliRunPolicy, CliSteeringAdapter, CliSteeringChannel,
-        CliSteeringMessage, SessionRunOutcome, cancelled_display_projection, cli_guidance_key,
-        interrupted_partial_response, preserve_environment_export_evidence, run_session_stream,
-        session_run_outcome, sync_run_execution_identity, sync_run_request_metadata,
-        sync_run_session_affinity,
+        CliSteeringMessage, SessionRunOutcome, apply_goal_policy, cancelled_display_projection,
+        cli_guidance_key, interrupted_partial_response, preserve_environment_export_evidence,
+        run_session_stream, session_run_outcome, sync_run_execution_identity,
+        sync_run_request_metadata, sync_run_session_affinity,
     };
     use crate::{args::HitlPolicy, prompt_input::PromptAttachment};
+
+    #[tokio::test]
+    async fn goal_policy_does_not_override_profile_retry_limits() {
+        let agent = AgentBuilder::new(Arc::new(TestModel::with_responses(vec![
+            ModelResponse::text("working"),
+            ModelResponse::text("done\n[GOAL_COMPLETE]"),
+        ])))
+        .policy(AgentRuntimePolicy {
+            output_retries: 0,
+            model_correction_retries: Some(0),
+            ..AgentRuntimePolicy::default()
+        })
+        .build();
+        let policy = CliRunPolicy {
+            hitl: HitlPolicy::Deny,
+            goal: Some(CliGoalRunPolicy {
+                objective: "finish".to_string(),
+                max_iterations: 5,
+            }),
+        };
+
+        let mut events = Vec::new();
+        let result = apply_goal_policy(agent, &policy)
+            .run_with_stream_events("start", &mut events)
+            .await
+            .unwrap();
+
+        assert_eq!(result.output, "done\n[GOAL_COMPLETE]");
+        assert!(
+            !events
+                .iter()
+                .any(|record| matches!(record.event, AgentStreamEvent::OutputRetry { .. }))
+        );
+    }
 
     #[test]
     fn session_run_failure_retains_typed_error_for_safe_public_projection() {

@@ -7,7 +7,7 @@ Tools, output policies, and capabilities form the core extension system. This la
 - Represent provider-neutral tool schemas and runtime tool metadata.
 - Execute dynamic tools with `ToolContext` access to execution metadata and typed dependencies, including the active `AgentContext` when running inside an agent.
 - Compose tools through registries, toolsets, prefixed toolsets, and MCP-backed toolsets.
-- Support tool retry budgets, approval-required markers, and deferred execution markers.
+- Support per-tool model-correction budgets, a run-wide aggregate correction ceiling, internal execution retry budgets, approval-required markers, and deferred execution markers.
 - Represent final output through text, JSON schema, typed parsing, validators, and output functions.
 - Package tools, instructions, validators, model settings, history processors, and hooks into capabilities.
 
@@ -93,7 +93,9 @@ Output modes:
 - structured output parsed from text JSON or provider-native structured output
 - typed output parsed into an application type
 - output functions that finish a run through a tool-like call
-- validators that accept, transform, or request retry
+- validators that accept, transform, request a semantic correction retry, or request a typed normal continuation
+
+Semantic correction retry is the bounded failure domain for model-fixable tool arguments and output validation. A successful call resets only that tool name's category counter; output correction count and the run-wide aggregate counter remain cumulative for the run. Normal steering and goal iteration are typed continuations, use instruction request parts, and do not consume correction budgets. Transport/stream recovery and internal unexpected tool execution retry likewise retain independent counters.
 
 When a response contains both output function calls and ordinary tool calls, the
 runtime `AgentEndStrategy` controls completion:
@@ -149,10 +151,10 @@ Hook design should preserve deterministic ordering and make side effects visible
 - Tool schema serialization tests.
 - Function tool execution tests.
 - Toolset registration and prefix tests.
-- Tool retry precedence tests.
+- Tool retry precedence, per-tool success reset, and run-wide aggregate correction tests.
 - Approval/deferred metadata tests.
 - Structured output and typed output tests.
-- Output validator retry tests.
+- Output validator retry and typed continuation tests.
 - Output function tests.
 - Capability bundle contribution tests.
 - Prepare-tools hook tests.

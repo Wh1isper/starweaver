@@ -82,6 +82,7 @@ impl PyFutureError {
             error @ (AgentError::Capability(_)
             | AgentError::CapabilityOrder(_)
             | AgentError::DynamicInstruction(_)
+            | AgentError::ModelCorrectionRetryLimitExceeded { .. }
             | AgentError::StepLimitExceeded { .. }
             | AgentError::UsageLimit(_)
             | AgentError::ExecutionSuspended { .. }
@@ -233,4 +234,25 @@ fn ignore_event_loop_closed(py: Python<'_>, error: PyErr) -> PyResult<()> {
         return Ok(());
     }
     Err(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PyFutureError;
+    use starweaver_runtime::AgentError;
+
+    #[test]
+    fn model_correction_retry_limit_maps_to_agent_error() {
+        let error =
+            PyFutureError::from_agent_error(AgentError::ModelCorrectionRetryLimitExceeded {
+                retries: 3,
+                max_retries: 3,
+            });
+
+        assert_eq!(error.class_name(), "AgentError");
+        assert_eq!(
+            error.message(),
+            "model correction retry limit exceeded after 3 retries"
+        );
+    }
 }

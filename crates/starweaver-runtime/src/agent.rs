@@ -255,6 +255,16 @@ impl Agent {
         self
     }
 
+    /// Set the run-wide model correction retry limit.
+    ///
+    /// Pass `None` to disable only this aggregate limit while retaining tool- and
+    /// output-specific retry budgets.
+    #[must_use]
+    pub const fn with_model_correction_retries(mut self, max_retries: Option<usize>) -> Self {
+        self.policy.model_correction_retries = max_retries;
+        self
+    }
+
     /// Set structured output schema.
     #[must_use]
     pub fn with_output_schema(mut self, schema: OutputSchema) -> Self {

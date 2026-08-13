@@ -32,6 +32,9 @@ impl Agent {
             CapabilityError::ModelRetry(message) => AgentError::Capability(format!(
                 "unexpected retry outside output validation: {message}"
             )),
+            CapabilityError::ModelContinuation(message) => AgentError::Capability(format!(
+                "unexpected continuation outside output validation: {message}"
+            )),
             CapabilityError::SkipModelRequest(_) => {
                 AgentError::Capability("unexpected skip model request".to_string())
             }

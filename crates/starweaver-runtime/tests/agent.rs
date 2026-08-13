@@ -248,7 +248,27 @@ impl ModelAdapter for ScriptedModel {
 
 #[test]
 fn default_runtime_policy_allows_long_sdk_runs() {
-    assert_eq!(AgentRuntimePolicy::default().max_steps, 10_000);
+    let policy = AgentRuntimePolicy::default();
+    assert_eq!(policy.max_steps, 10_000);
+    assert_eq!(policy.model_correction_retries, Some(3));
+}
+
+#[test]
+fn runtime_policy_deserialization_defaults_and_can_disable_model_correction_limit() {
+    let legacy: AgentRuntimePolicy = serde_json::from_value(serde_json::json!({
+        "max_steps": 12,
+        "output_retries": 2
+    }))
+    .unwrap();
+    assert_eq!(legacy.model_correction_retries, Some(3));
+
+    let disabled: AgentRuntimePolicy = serde_json::from_value(serde_json::json!({
+        "max_steps": 12,
+        "output_retries": 2,
+        "model_correction_retries": null
+    }))
+    .unwrap();
+    assert_eq!(disabled.model_correction_retries, None);
 }
 
 #[tokio::test]
@@ -436,6 +456,67 @@ async fn bare_agent_retries_output_validation() {
     let second_request_history = model.captured.lock().unwrap()[1].clone();
     let last_request = second_request_history.last().unwrap();
     assert!(format!("{last_request:?}").contains("RetryPrompt"));
+}
+
+#[tokio::test]
+async fn bare_agent_enforces_run_wide_output_correction_limit() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        ModelResponse::text("bad"),
+        ModelResponse::text("unreachable"),
+    ]));
+    let recorder = Arc::new(InMemoryTraceRecorder::new());
+    let agent = Agent::new(model.clone())
+        .with_trace_recorder(recorder.clone())
+        .with_policy(AgentRuntimePolicy {
+            max_steps: 3,
+            output_retries: 2,
+            model_correction_retries: Some(0),
+            ..AgentRuntimePolicy::default()
+        })
+        .with_capability(Arc::new(RequireGoodOutput));
+
+    let error = agent.run("Produce good output").await.unwrap_err();
+
+    assert!(matches!(
+        error,
+        AgentError::ModelCorrectionRetryLimitExceeded {
+            retries: 0,
+            max_retries: 0
+        }
+    ));
+    assert_eq!(model.captured.lock().unwrap().len(), 1);
+    let step_span = recorder
+        .spans()
+        .into_iter()
+        .find(|span| span.name == "starweaver.loop.step")
+        .unwrap();
+    assert_eq!(
+        step_span.status,
+        SpanStatus::Error {
+            error_type: "model_correction_retry_limit_exceeded".to_string(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn bare_agent_can_disable_run_wide_correction_limit() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        ModelResponse::text("bad"),
+        ModelResponse::text("good"),
+    ]));
+    let result = Agent::new(model)
+        .with_policy(AgentRuntimePolicy {
+            max_steps: 3,
+            output_retries: 1,
+            model_correction_retries: None,
+            ..AgentRuntimePolicy::default()
+        })
+        .with_capability(Arc::new(RequireGoodOutput))
+        .run("Produce good output")
+        .await
+        .unwrap();
+
+    assert_eq!(result.output, "good");
 }
 
 #[tokio::test]

@@ -38,7 +38,7 @@ assert_eq!(answer, Answer { answer: "Paris".to_string() });
 
 ## Validation and retry
 
-Output validators can ask the model for a semantic retry. Runtime retry uses `RetryPrompt` and respects `AgentRuntimePolicy::output_retries`.
+Output validators can ask the model for a semantic retry. Runtime retry uses `RetryPrompt` and respects both `AgentRuntimePolicy::output_retries` and the run-wide `model_correction_retries` ceiling. The output category counter accumulates for the run, and every scheduled output correction also increments the aggregate counter shared with tool corrections. Normal steering and goal-mode continuations use `Instruction` instead and consume neither budget.
 
 ## Output policy
 

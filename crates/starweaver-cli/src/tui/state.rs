@@ -638,7 +638,7 @@ impl InteractiveTuiState {
         self.usage_snapshots.clear();
     }
 
-    /// Set the maximum runtime goal retry iterations shown by `/goal`.
+    /// Set the maximum runtime goal continuation iterations shown by `/goal`.
     pub fn set_goal_max_iterations(&mut self, max_iterations: usize) {
         self.goal_max_iterations = max_iterations.max(1);
     }
